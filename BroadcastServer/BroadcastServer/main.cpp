@@ -4,6 +4,7 @@
 #include <thread>
 #include <mutex>
 #include <algorithm>
+#include <atomic> // Для потокобезопасного флага работы сервера
 
 // Подключаем заголовочные файлы Winsock2 для Windows
 #include <winsock2.h>
@@ -12,16 +13,93 @@
 // Указываем линковщику Visual Studio подключить библиотеку ws2_32.lib
 #pragma comment(lib, "ws2_32.lib")
 
+// Структура для хранения данных о клиенте
+struct ClientInfo {
+    SOCKET socket;
+    std::string nickname;
+};
+
 // Структуры для хранения подключенных клиентов
-std::vector<SOCKET> clients;
+std::vector<ClientInfo> clients;
 std::mutex clients_mutex;
+SOCKET global_server_socket = INVALID_SOCKET;
+std::atomic<bool> is_server_running(true);
 
-// Функция-заглушка для обработки конкретного клиента
+// --- ГРАЦИОЗНОЕ ЗАВЕРШЕНИЕ (Graceful Shutdown) ---
+// Эта функция вызывается Windows при нажатии Ctrl+C или закрытии окна
+BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
+    if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
+        std::cout << "\n🛑 Shutdown signal received. Cleaning up resources...\n";
+        is_server_running = false;
+
+        // Блокируем accept(), принудительно закрывая слушающий сокет
+        if (global_server_socket != INVALID_SOCKET) {
+            closesocket(global_server_socket);
+        }
+
+        // Закрываем сокеты всех подключенных клиентов
+        std::lock_guard<std::mutex> lock(clients_mutex);
+        for (const auto& client : clients) {
+            closesocket(client.socket);
+        }
+        clients.clear();
+
+        WSACleanup();
+        std::cout << "👋 Server shut down gracefully. Goodbye!\n";
+
+        // Возвращаем TRUE, сообщая ОС, что мы сами обработали закрытие
+        ExitProcess(0);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+// --- ОБРАБОТКА КЛИЕНТА ---
 void handleClient(SOCKET client_socket) {
-    std::cout << "✅ Thread started for client socket: " << client_socket << "\n";
-    char buffer[4096]; // Буфер для входящих сообщений
 
-    while (true) {
+    char buffer[4096]; // Буфер для входящих сообщений
+    std::string nickname = "Anonymous" + std::to_string(client_socket);
+
+    // 1. Рукопожатие (Handshake): Ждем, пока клиент пришлет свой никнейм
+    int bytes_received = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
+    if (bytes_received > 0) {
+        buffer[bytes_received] = '\0';
+        nickname = std::string(buffer);
+        // Очищаем строку от возможных символов переноса строки (\r, \n)
+        nickname.erase(std::remove(nickname.begin(), nickname.end(), '\n'), nickname.end());
+        nickname.erase(std::remove(nickname.begin(), nickname.end(), '\r'), nickname.end());
+    }
+    else {
+        closesocket(client_socket);
+        return;
+    }
+
+    // Записываем никнейм в структуру клиента
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex);
+        for (auto& client : clients) {
+            if (client.socket == client_socket) {
+                client.nickname = nickname;
+                break;
+            }
+        }
+    }
+
+    //std::cout << "✅ Thread started for client socket: " << client_socket << "\n";
+    // Оповещаем чат о новом пользователе
+    std::string join_msg = "📢 " + nickname + " joined the chat!";
+    std::cout << join_msg << "\n";
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex);
+        for (const auto& client : clients) {
+            if (client.socket != client_socket) {
+                send(client.socket, join_msg.c_str(), join_msg.length(), 0);
+            }
+        }
+    }
+
+    // 2. Main cycle exchanging messages
+    while (is_server_running) {
         // Читаем данные из сокета
         int bytes_received = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
 
@@ -34,15 +112,15 @@ void handleClient(SOCKET client_socket) {
 
         // Ставим терминальный нуль, чтобы превратить массив байт в C-строку
         buffer[bytes_received] = '\0';
-        std::string message = "Client [" + std::to_string(client_socket) + "]: " + std::string(buffer);
-        std::cout << "Broadcasting: " << message << "\n";
+        std::string message = "Client [" + nickname + "]: " + std::string(buffer);
+        std::cout << "Broadcasting: socket #" << std::to_string(client_socket) << ' ' << message << "\n";
 
         // Рассылаем сообщение всем подключенным клиентам, кроме отправителя
         {
             std::lock_guard<std::mutex> lock(clients_mutex);
-            for (SOCKET out_socket : clients) {
-                if (out_socket != client_socket) {
-                    send(out_socket, message.c_str(), message.length(), 0);
+            for (const auto& client : clients) {
+                if (client.socket != client_socket) {
+                    send(client.socket, message.c_str(), message.length(), 0);
                 }
             }
         }
@@ -52,9 +130,17 @@ void handleClient(SOCKET client_socket) {
     // Удаляем клиента из общего списка
     {
         std::lock_guard<std::mutex> lock(clients_mutex);
-        auto it = std::find(clients.begin(), clients.end(), client_socket);
-        if (it != clients.end()) {
-            clients.erase(it);
+        clients.erase(std::remove_if(clients.begin(), clients.end(),
+            [client_socket](const ClientInfo& c) { return c.socket == client_socket; }),
+            clients.end());
+    }
+
+    // Оповещаем чат об уходе пользователя
+    std::string leave_msg = "🚪 " + nickname + " left the chat.";
+    {
+        std::lock_guard<std::mutex> lock(clients_mutex);
+        for (const auto& client : clients) {
+            send(client.socket, leave_msg.c_str(), leave_msg.length(), 0);
         }
     }
 
@@ -77,6 +163,13 @@ void runServer(int port) {
         std::cerr << "❌ Socket creation failed.\n";
         WSACleanup();
         return;
+    }
+
+    global_server_socket = server_socket; // Сохраняем для Ctrl+C обработчика
+   
+    // Регистрируем перехватчик системных сигналов Windows
+    if (!SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE)) {
+        std::cerr << "❌ Could not set control handler.\n";
     }
 
     // 3. Настройка адреса и привязка сокета (Bind)
@@ -107,14 +200,18 @@ void runServer(int port) {
     }
 
     std::cout << "🚀 Broadcast server is listening on port " << port << "...\n";
+    std::cout << "Press Ctrl+C to shutdown gracefully.\n";
+
 
     // 5. Главный цикл принятия подключений (Accept loop)
-    while (true) {
+    while (is_server_running) {
         sockaddr_in client_addr;
         int client_size = sizeof(client_addr);
 
         // accept блокирует выполнение и ждет, пока кто-то не подключится
         SOCKET client_socket = accept(server_socket, (struct sockaddr*)&client_addr, &client_size);
+
+        if (!is_server_running) break; // Прерываем цикл, если сервер выключается
 
         if (client_socket == INVALID_SOCKET) {
             std::cerr << "⚠️ Accept failed.\n";
@@ -126,7 +223,7 @@ void runServer(int port) {
         // Защищаем доступ к вектору мьютексом и добавляем клиента
         {
             std::lock_guard<std::mutex> lock(clients_mutex);
-            clients.push_back(client_socket);
+            clients.push_back({ client_socket, "Anonymous" + std::to_string(client_socket)});
         }
 
         // Создаем отдельный поток для общения с этим клиентом
@@ -134,7 +231,7 @@ void runServer(int port) {
         std::thread(handleClient, client_socket).detach();
     }
 
-    // Очистка ресурсов (в текущем бесконечном цикле недостижима, но нужна для порядка)
+    // Очистка ресурсов
     closesocket(server_socket);
     WSACleanup();
 }
@@ -200,6 +297,17 @@ void runClient(const std::string& host, int port) {
     }
 
     std::cout << "✅ Successfully connected to the server!\n";
+
+    // Запрашиваем никнейм перед началом общения
+    std::cout << "Enter your nickname: ";
+    std::string nickname;
+    std::getline(std::cin, nickname);
+    if (nickname.empty()) nickname = "Anonymous" + std::to_string(client_socket);
+
+    // Первым сообщением отправляем никнейм на сервер
+    send(client_socket, nickname.c_str(), nickname.length(), 0);
+
+    std::cout << "\nWelcome to the chat, " << nickname << "!\n";
     std::cout << "Type your messages below (or type 'quit' to exit):\n";
     std::cout << "--------------------------------------------------\n";
 
@@ -209,14 +317,14 @@ void runClient(const std::string& host, int port) {
         while (true) {
             int bytes_received = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
             if (bytes_received <= 0) {
-                std::cout << "\n❌ Disconnected from server.\n";
+                std::cout << "\n❌ Server closed connection.\n";
                 break;
             }
             buffer[bytes_received] = '\0';
-            std::cout << "\n" << buffer << "\n> ";
+            std::cout << "\r" << buffer << "\n> ";
+            std::cout.flush();
         }
     });
-
     // Отсоединяем поток, чтобы он работал сам по себе
     receiver_thread.detach();
 
