@@ -3,6 +3,7 @@
 #include <vector>
 #include <thread>
 #include <mutex>
+#include <algorithm>
 
 // Подключаем заголовочные файлы Winsock2 для Windows
 #include <winsock2.h>
@@ -199,12 +200,43 @@ void runClient(const std::string& host, int port) {
     }
 
     std::cout << "✅ Successfully connected to the server!\n";
+    std::cout << "Type your messages below (or type 'quit' to exit):\n";
+    std::cout << "--------------------------------------------------\n";
 
-    // Искусственная пауза, чтобы клиент не закрылся сразу, и мы успели увидеть результат
-    std::cout << "Press Enter to disconnect...\n";
-    std::cin.get();
+    // Создаем фоновый поток для получения сообщений от сервера
+    std::thread receiver_thread([client_socket]() {
+        char buffer[4096];
+        while (true) {
+            int bytes_received = recv(client_socket, buffer, sizeof(buffer) - 1, 0);
+            if (bytes_received <= 0) {
+                std::cout << "\n❌ Disconnected from server.\n";
+                break;
+            }
+            buffer[bytes_received] = '\0';
+            std::cout << "\n" << buffer << "\n> ";
+        }
+    });
+
+    // Отсоединяем поток, чтобы он работал сам по себе
+    receiver_thread.detach();
+
+    // Главный поток: читаем ввод с клавиатуры и отправляем на сервер
+    std::string user_input;
+    while (true) {
+        std::cout << "> ";
+        std::getline(std::cin, user_input);
+
+        if (user_input == "quit") {
+            break;
+        }
+
+        if (!user_input.empty()) {
+            send(client_socket, user_input.c_str(), user_input.length(), 0);
+        }
+    }
 
     // 5. Корректное закрытие
+    std::cout << "🔌 Closing connection...\n";
     closesocket(client_socket);
     WSACleanup();
 }
