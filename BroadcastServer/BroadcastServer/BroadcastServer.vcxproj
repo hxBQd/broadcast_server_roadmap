@@ -139,7 +139,24 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="main.cpp" />
+    <ClCompile Include="src\cli\AppCLI.cpp" />
+    <ClCompile Include="src\cli\ConsoleUI.cpp" />
+    <ClCompile Include="src\core\ClientService.cpp" />
+    <ClCompile Include="src\core\ServerService.cpp" />
+    <ClCompile Include="src\data\Logger.cpp" />
+    <ClCompile Include="src\main.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\cli\AppCLI.hpp" />
+    <ClInclude Include="src\cli\ConsoleUI.hpp" />
+    <ClInclude Include="src\core\ClientService.hpp" />
+    <ClInclude Include="src\core\ServerService.hpp" />
+    <ClInclude Include="src\data\Logger.hpp" />
+    <ClInclude Include="src\models\ClientInfo.hpp" />
+    <ClInclude Include="src\models\Message.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <Text Include="CMakeLists.txt" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
