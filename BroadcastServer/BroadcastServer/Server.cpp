@@ -1,67 +1,19 @@
 #include "Server.hpp"
-#include <algorithm>
+#include "Logger.hpp"
+#include "Protocol.hpp"
+#include <atomic>
+#include <thread>
+#include <iostream>
 
-// <3 А вообще это что за херня? что за конструкция
-// и архитектурный приём. 1 раз такое
-// вижу. Поясняй зачем этот цирк с указателем 
-// и как это профессионалы могли обыграть по-другому
-// или может это уже хороший подход
-// [SOLVED] архитектурный приём для того чтобы сделать g_server - static
-// - то есть он один на файл. Это накладывает нам структурное ограничение 
-// - теперь в проге нельзя создавать >1 объекта BroadcastServer
-// 
-// Solution для >1 объекта BroadcastServer
-// <...
-//#include <vector>
-//#include <algorithm>
-//#include <mutex>
-//
-//namespace {
-//    // Храним не один сервер, а список всех живых серверов в программе
-//    std::vector<BroadcastServer*> g_active_servers;
-//    std::mutex g_servers_mutex; // Защита от гонки потоков
-//
-//    BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
-//        if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
-//            Logger::Log("INFO", INVALID_SOCKET, "Shutdown signal received. Cleaning up all servers...");
-//
-//            std::lock_guard<std::mutex> lock(g_servers_mutex);
-//            for (auto* server : g_active_servers) {
-//                if (server) {
-//                    server->stop(); // Гасим каждый сервер по очереди
-//                }
-//            }
-//            return TRUE;
-//        }
-//        return FALSE;
-//    }
-//}
-//
-//BroadcastServer::BroadcastServer(int port) : port(port), server_socket(INVALID_SOCKET), is_running(false) {
-//    // При создании регистрируем текущий сервер в глобальном списке
-//    std::lock_guard<std::mutex> lock(g_servers_mutex);
-//    g_active_servers.push_back(this);
-//}
-//
-//BroadcastServer::~BroadcastServer() {
-//    stop();
-//    // При уничтожении удаляем себя из глобального списка, чтобы не бахнул вызов по мусорному адресу
-//    std::lock_guard<std::mutex> lock(g_servers_mutex);
-//    g_active_servers.erase(
-//        std::remove(g_active_servers.begin(), g_active_servers.end(), this),
-//        g_active_servers.end()
-//    );
-//}
-// ...>
 
 namespace {
-    // Указатель для обработки Ctrl+C (без выноса в хидеры)
-    BroadcastServer* g_server = nullptr;
+    std::atomic<BroadcastServer*> g_server{ nullptr };
+
     BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
         if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
-            Logger::Log("INFO", INVALID_SOCKET, "Shutdown signal received. Cleaning up resources...");
-            if (g_server) {
-                g_server->stop();
+            Logger::Log("INFO", "Shutdown signal received. Cleaning up resources...");
+            if (BroadcastServer* server = g_server.load()) {
+                server->stop();
             }
             return TRUE;
         }
@@ -69,185 +21,140 @@ namespace {
     }
 }
 
-// 3>
-
-BroadcastServer::BroadcastServer(int port) :
-    port(port),
-    server_socket(INVALID_SOCKET),
-    is_running(false) {
-
-    g_server = this;  // 3
-    // ...2
+BroadcastServer::BroadcastServer(int port)
+    : port_(port), server_socket_(INVALID_SOCKET), is_running_(false) {
+    g_server.store(this);
 }
 
 BroadcastServer::~BroadcastServer() {
     stop();
-    g_server = nullptr;
+    g_server.store(nullptr);
 }
 
 void BroadcastServer::start() {
-    // <2 Тебе не каждется что этот блок лучше вставить 
-    // в ...2 Это же логично, мать твою волшебницу, 
-    // но доводы в защиту почему так не надо делать я тоже приму 
-    // к сведению, либо защищай, либо исправляй
+    // Logger::Init — ресурс (лог-файл), специфичный для сервера,
+    // поэтому остаётся здесь (в отличие от WSAStartup, который переехал
+    // в WinsockGuard в main() — см. ответ ‹2›: это два разных по природе
+    // вопроса, "процессная" инициализация Winsock vs "прикладной" ресурс).
     Logger::Init("server_log.txt");
-    
-    WSADATA wsaData;
-    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
-        Logger::Log("ERROR", INVALID_SOCKET, "WSAStartup failed.");
-        return;
-    }
-    // 2>
 
-    // <4 нужна ли обёрточная функция по созданию сокета или перебор?
-    server_socket = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_socket == INVALID_SOCKET) {
-        Logger::Log("ERROR", INVALID_SOCKET, "Socket creation failed.");
-        WSACleanup();
+    server_socket_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_socket_ == INVALID_SOCKET) {
+        Logger::Log("ERROR", "Socket creation failed.");
         return;
     }
-    // 4>
-    
-    // <2 Эту херню надо в 2 блок? почему она тут?
+
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
-    // 2>
 
-    // <5 Нужна ли обёрточная функция по связыванию сокета?
-    sockaddr_in server_addr;
+    sockaddr_in server_addr{};
     server_addr.sin_family = AF_INET;
     server_addr.sin_addr.s_addr = INADDR_ANY;
-    server_addr.sin_port = htons(port);
+    server_addr.sin_port = htons(static_cast<u_short>(port_));
 
-    if (bind(server_socket, (struct sockaddr*)&server_addr, sizeof(server_addr)) == SOCKET_ERROR) {
-        Logger::Log("ERROR", INVALID_SOCKET, "Bind failed. Port might be in use.");
-        closesocket(server_socket);
-        WSACleanup();
-        return;
-    }
-    // 5>
-
-    if (listen(server_socket, SOMAXCONN) == SOCKET_ERROR) {
-        Logger::Log("ERROR", INVALID_SOCKET, "Listen failed.");
-        closesocket(server_socket);
-        WSACleanup();
+    if (bind(server_socket_, reinterpret_cast<sockaddr*>(&server_addr), sizeof(server_addr)) == SOCKET_ERROR) {
+        Logger::Log("ERROR", "Bind failed. Port might be in use.");
+        closesocket(server_socket_);
         return;
     }
 
-    is_running = true;
-    Logger::Log("INFO", INVALID_SOCKET, "🚀 Broadcast server is listening on port " + std::to_string(port) + "...");
+    if (listen(server_socket_, SOMAXCONN) == SOCKET_ERROR) {
+        Logger::Log("ERROR", "Listen failed.");
+        closesocket(server_socket_);
+        return;
+    }
+
+    is_running_ = true;
+    Logger::Log("INFO", "\xF0\x9F\x9A\x80 Broadcast server is listening on port " + std::to_string(port_) + "...");
     std::cout << "Press Ctrl+C to shutdown gracefully.\n";
 
-    while (is_running) {
-        // <7 Как думаешь тут нужна обёртка функцией accept ещё одной или не надо?
-        sockaddr_in client_addr;
+    while (is_running_) {
+        sockaddr_in client_addr{};
         int client_size = sizeof(client_addr);
-        SOCKET client_socket = accept(server_socket, (struct sockaddr*)&client_addr, &client_size);
-        // 7>
+        SOCKET client_socket = accept(server_socket_, reinterpret_cast<sockaddr*>(&client_addr), &client_size);
 
-        if (!is_running) break;
+        if (!is_running_) break;
 
-        // <7
         if (client_socket == INVALID_SOCKET) {
-            Logger::Log("WARN", INVALID_SOCKET, "Accept failed: " + std::to_string(WSAGetLastError()));
+            Logger::Log("WARN", "Accept failed: " + std::to_string(WSAGetLastError()));
             continue;
         }
-        // 7>
 
-        Logger::Log("CONNECT", client_socket, "New socket connected. Waiting for handshake...");
+        Logger::Log("CONNECT", "New socket connected. Waiting for handshake...",
+            static_cast<std::uintptr_t>(client_socket));
         std::thread(&BroadcastServer::handleClient, this, client_socket).detach();
     }
 
-    closesocket(server_socket);
-    WSACleanup();
+    closesocket(server_socket_);
 }
 
 void BroadcastServer::stop() {
-    is_running = false;
-    if (server_socket != INVALID_SOCKET) {
-        closesocket(server_socket);
-        server_socket = INVALID_SOCKET;
+    is_running_ = false;
+    if (server_socket_ != INVALID_SOCKET) {
+        closesocket(server_socket_);
+        server_socket_ = INVALID_SOCKET;
     }
-    // <8 Нужен обёрточный метод или нет?
-    std::lock_guard<std::mutex> lock(clients_mutex);
-    for (const auto& client : clients) {
-        closesocket(client.socket);
-    }
-    clients.clear();
-    // 8> 
 
-    Logger::Log("INFO", INVALID_SOCKET, "👋 Server shut down gracefully.");
+    // Ответ на ‹8›: раньше здесь руками бегали по vector<ClientInfo> —
+    // теперь это ответственность ClientRegistry.
+    registry_.closeAll();
+
+    Logger::Log("INFO", "\xF0\x9F\x91\x8B Server shut down gracefully.");
 }
 
-bool BroadcastServer::isNicknameTaken(const std::string& nickname) {
-    for (const auto& c : clients) {
-        if (c.nickname == nickname) return true;
+bool BroadcastServer::performHandshake(SOCKET client_socket, std::string& out_nickname) {
+    // Ответ на ‹9›: ждём ник до того, как клиент попадёт в рассылку.
+    if (!protocol::recvMsg(client_socket, out_nickname) || out_nickname.empty()) {
+        Logger::Log("DISCONNECT", "Client disconnected before handshake.",
+            static_cast<std::uintptr_t>(client_socket));
+        return false;
     }
-    return false;
+
+    // Ответ на ‹10›: проверка уникальности + регистрация теперь атомарны
+    // и живут в ClientRegistry, а не размазаны по Server.
+    if (!registry_.tryRegister(client_socket, out_nickname)) {
+        protocol::sendMsg(client_socket, "ERROR: Nickname already taken.");
+        Logger::Log("ERROR", "Nickname collision for: " + out_nickname,
+            static_cast<std::uintptr_t>(client_socket));
+        return false;
+    }
+
+    return true;
 }
 
-void BroadcastServer::broadcastMessage(const std::string& message, SOCKET sender_socket) {
-    std::lock_guard<std::mutex> lock(clients_mutex);
-    for (const auto& client : clients) {
-        if (client.socket != sender_socket) {
-            sendMsg(client.socket, message);
+void BroadcastServer::messageLoop(SOCKET client_socket, const std::string& nickname) {
+    std::string message;
+    while (is_running_) {
+        if (!protocol::recvMsg(client_socket, message)) {
+            Logger::Log("DISCONNECT", nickname + " disconnected.",
+                static_cast<std::uintptr_t>(client_socket));
+            break;
         }
+
+        std::string formatted_msg = "Client [" + nickname + "]: " + message;
+        Logger::Log("MESSAGE", formatted_msg, static_cast<std::uintptr_t>(client_socket));
+        registry_.broadcast(formatted_msg, client_socket);
     }
 }
 
 void BroadcastServer::handleClient(SOCKET client_socket) {
     std::string nickname;
 
-    // 1. Ждем никнейм перед добавлением в рассылку (решает проблему)
-    // <9 Нужен обёрточный метод или нет?
-    if (!recvMsg(client_socket, nickname) || nickname.empty()) {
-        Logger::Log("DISCONNECT", client_socket, "Client disconnected before handshake.");
+    if (!performHandshake(client_socket, nickname)) {
         closesocket(client_socket);
         return;
     }
-    // 9>
-  
-    // 2. Проверка уникальности (решает проблему)
-    // <10 Нужен обёрточный метод или нет?
-    {
-        std::lock_guard<std::mutex> lock(clients_mutex);
-        if (isNicknameTaken(nickname)) {
-            sendMsg(client_socket, "ERROR: Nickname already taken.");
-            Logger::Log("ERROR", client_socket, "Nickname collision for: " + nickname);
-            closesocket(client_socket);
-            return;
-        }
-        clients.push_back({ client_socket, nickname });
-    }
-    // 10>
 
-    std::string join_msg = "📢 " + nickname + " joined the chat!";
-    Logger::Log("INFO", client_socket, nickname + " joined.");
-    broadcastMessage(join_msg, client_socket);
+    Logger::Log("INFO", nickname + " joined.", static_cast<std::uintptr_t>(client_socket));
+    registry_.broadcast("\xF0\x9F\x93\xA2 " + nickname + " joined the chat!", client_socket);
 
-    std::string message;
-    while (is_running) {
-        if (!recvMsg(client_socket, message)) {
-            Logger::Log("DISCONNECT", client_socket, nickname + " disconnected.");
-            break;
-        }
+    messageLoop(client_socket, nickname);
 
-        std::string formatted_msg = "Client [" + nickname + "]: " + message;
-        Logger::Log("MESSAGE", client_socket, formatted_msg);
-        broadcastMessage(formatted_msg, client_socket);
-    }
+    // Ответ на ‹11›: это уборка за ОДНИМ конкретным отключившимся
+    // клиентом (выполняется в его собственном потоке), а не то же самое,
+    // что stop()/closeAll(), который рубит ВСЕХ клиентов разом при
+    // остановке сервера.
+    registry_.remove(client_socket);
 
-    // <11 Нужен обёрточный метод или нет? P.S. Это вобще что?
-    // Удаление текущего клиентского сокета при остановке сервера?
-    {
-        std::lock_guard<std::mutex> lock(clients_mutex);
-        clients.erase(std::remove_if(clients.begin(), clients.end(),
-            [client_socket](const ClientInfo& c) { return c.socket == client_socket; }),
-            clients.end());
-    }
-    // 11>
-
-    std::string leave_msg = "🚪 " + nickname + " left the chat.";
-    broadcastMessage(leave_msg, INVALID_SOCKET);
+    registry_.broadcast("\xF0\x9F\x9A\xAA " + nickname + " left the chat.", INVALID_SOCKET);
     closesocket(client_socket);
 }
-

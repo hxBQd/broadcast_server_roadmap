@@ -1,92 +1,30 @@
+#include "Cli.hpp"
 #include "Server.hpp"
 #include "Client.hpp"
+#include "WinsockGuard.hpp"
 #include <iostream>
-#include <string>
 
-// ща буду комментить буквально каждую строчку кода, спрашивая как лучше.
-// а ты мне потом будешь отвечать и исправлять если я прав
-// т.е. если мои рекомендации совпадают с красивым кодом
-// Я вообще-то хочу соблюдать всякие там SOLID, SRP
-// и прошу поверь мне я не дибил и понимаю что этот код 
-// не всё соблюдает.
-
-// <192 ... 192>
-// ... (много какого-то кода)
-// 192
-// это значит что вот этот код относится к 
-// вопросу 192 и нужно рассматривать его вместе, 
-// т.е. пояснения из 192 относятся к обоим из этих частей кода
 
 int main(int argc, char* argv[]) {
-    // <1 как будто это лучше запихнуть в функцию parseArgs 
-    // или что-то похожее по названиям у проф разработчиков
-    // а эту функцию в свою очередь в с++ файл по работе
-    // с CLI. Как думаешь? А то нарушение SRP
-    if (argc < 2) {
-        std::cerr << "Usage:\n"
-            << "  " << argv[0] << " start [--port <port>]\n"
-            << "  " << argv[0] << " connect [--host <host>] [--port <port>]\n";
+    auto options = parseArgs(argc, argv);
+    if (!options) {
         return 1;
     }
 
-    std::string command = argv[1];
-    int default_port = 8080;
-    std::string default_host = "127.0.0.1";
-
-    for (int i = 2; i < argc; i++) {
-        if (std::string(argv[i]) == "--port" && i + 1 < argc) {
-            default_port = std::stoi(argv[++i]);
-        }
-        else if (std::string(argv[i]) == "--host" && i + 1 < argc) {
-            default_host = argv[++i];
-        }
+    WinsockGuard winsock;
+    if (!winsock.isOk()) {
+        std::cerr << "\xE2\x9D\x8C WSAStartup failed.\n";
+        return 1;
     }
-    // 1>
 
-    // не знаю как в c++, но в python много 
-    // if else это плохо (там словарь (команда: handler-func)
-    // юзают). Хочу чтобы ты подсказал с++ концепцию
-    // чистого подхода в этом случае
-    // P.S. Важно! Здесь может даже и имеет
-    // смысл оставить if else - тут мало команд, хотя решай сам
-    if (command == "start") {
-        BroadcastServer server(default_port);
+    if (options->command == Command::Start) {
+        BroadcastServer server(options->port);
         server.start();
     }
-    else if (command == "connect") {
-        BroadcastClient client(default_host, default_port);
-        client.start();
-    }
     else {
-        std::cerr << "Error: Unknown command '" << command << "'\n";
-        return 1;
+        BroadcastClient client(options->host, options->port);
+        client.start();
     }
 
     return 0;
 }
-
-// <6
-// А вообще мне стало интересно текущая модульная архитектура 
-// соответствует ли принципу разделения ответственности? 
-// Как же там было - давай обратимся к архитектуре другого разработчика 
-// - типо вот файл main.cpp - точка входа и жду пояснения от 
-// остальных файлов
-// обратимся к проекту all_code_files.out.roadmap_task-tracker 
-// (это сторонний разраб с гитхаба по другой задаче) 
-// У него видно в cli.py - работа с выводом текста в консоль,
-// обработка аргументов cmd
-// exceptions.py - классы исключений
-// models.py - модели данных (класс задачи)
-// service.py - сама "работа" этих задач, 
-// так называемая их бизнес логика, отдельно от записи в файл
-// storage.py - загрузка и выгрузка в файл JSON. Чисто по 
-// загрузке и выгрузке данных код
-// 
-// А в нашем проекте так? У нас есть вот это разделение 
-// ответственности по модульности? Типо у этого разраба если будет
-// необходимость внедрить вместо JSON Sqlite3 то он просто 
-// забубенит другой storage.py. Видишь как у него всё идеально?
-// Я как неопытный разработчик спрашиваю тебя - А у нас так?
-// Если у нас так, то поясни это по нашему коду,
-// А если нет, то предложи исправление
-// 6> 

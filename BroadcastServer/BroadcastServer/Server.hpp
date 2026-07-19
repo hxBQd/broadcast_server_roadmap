@@ -1,23 +1,35 @@
 #pragma once
-#include "Core.hpp"
+#include <atomic>
+#include <string>
+#include <winsock2.h>
+#include "ClientRegistry.hpp"
 
+// Отвечает только за транспортный уровень: слушать порт, принимать
+// соединения, гонять цикл чтения на клиента. Вся логика "кто
+// подключён / кому разослать" делегирована в ClientRegistry
+// (см. ответ на вопрос ‹6›).
 class BroadcastServer {
 public:
-    BroadcastServer(int port);
+    explicit BroadcastServer(int port);
     ~BroadcastServer();
 
     void start();
     void stop();
 
+    BroadcastServer(const BroadcastServer&) = delete;
+    BroadcastServer& operator=(const BroadcastServer&) = delete;
+
 private:
     void handleClient(SOCKET client_socket);
-    void broadcastMessage(const std::string& message, SOCKET sender_socket);
-    bool isNicknameTaken(const std::string& nickname);
 
-    int port;
-    SOCKET server_socket;
-    std::atomic<bool> is_running;
-    std::vector<ClientInfo> clients;
-    std::mutex clients_mutex;
+    // Разбивка handleClient на именованные шаги — ответ на ‹9›:
+    // это не "переиспользуемые обёртки", а декомпозиция одного
+    // перегруженного метода на читаемые именованные шаги.
+    bool performHandshake(SOCKET client_socket, std::string& out_nickname);
+    void messageLoop(SOCKET client_socket, const std::string& nickname);
+
+    int port_;
+    SOCKET server_socket_;
+    std::atomic<bool> is_running_;
+    ClientRegistry registry_;
 };
-

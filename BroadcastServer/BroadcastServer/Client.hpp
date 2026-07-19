@@ -1,5 +1,8 @@
 #pragma once
-#include "Core.hpp"
+#include <string>
+#include <atomic>
+#include <mutex>
+#include <winsock2.h>
 
 class BroadcastClient {
 public:
