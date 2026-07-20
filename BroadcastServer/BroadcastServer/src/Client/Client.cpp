@@ -1,5 +1,5 @@
-#include "Client.hpp"
-#include "Protocol.hpp"
+#include "Client/Client.hpp"
+#include "Network/Protocol.hpp"
 #include <iostream>
 #include <thread>
 #include <chrono>

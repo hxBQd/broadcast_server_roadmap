@@ -2,7 +2,7 @@
 #include <atomic>
 #include <string>
 #include <winsock2.h>
-#include "ClientRegistry.hpp"
+#include "Server/ClientRegistry.hpp"
 
 // Отвечает только за транспортный уровень: слушать порт, принимать
 // соединения, гонять цикл чтения на клиента. Вся логика "кто
@@ -31,5 +31,6 @@ private:
     int port_;
     SOCKET server_socket_;
     std::atomic<bool> is_running_;
+    std::atomic<bool> stopping_;
     ClientRegistry registry_;
 };

@@ -1,7 +1,7 @@
-#include "Cli.hpp"
-#include "Server.hpp"
-#include "Client.hpp"
-#include "WinsockGuard.hpp"
+#include "App/Cli.hpp"
+#include "Server/Server.hpp"
+#include "Client/Client.hpp"
+#include "Network/WinsockGuard.hpp"
 #include <iostream>
 
 
