@@ -25,14 +25,16 @@ namespace test {
     };
 
     inline std::vector<TestCase>& registry() {
-        static std::vector<TestCase> instance;
+        static std::vector<TestCase> instance;  // Выполняется ТОЛЬКО 1 раз!
         return instance;
     }
 
+    // < Нахуя тут эта функция нужна - нигде не используется !!!
     inline int& failureCount() {
         static int count = 0;
         return count;
     }
+    // >
 
     inline bool& currentTestFailed() {
         static bool failed = false;

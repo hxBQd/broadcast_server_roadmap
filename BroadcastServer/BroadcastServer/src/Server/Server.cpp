@@ -140,7 +140,8 @@ bool BroadcastServer::performHandshake(SOCKET client_socket, std::string& out_ni
 
     // Сообщаем клиенту его итоговое имя — важно, если requestedNickname
     // была пустой и сервер сам придумал "AnonymousN".
-    protocol::sendMsg(client_socket, std::string(handshake::kNicknameAckPrefix) + *assignedNickname);
+    protocol::sendMsg(client_socket, 
+        std::string(handshake::kNicknameAckPrefix) + *assignedNickname);
     out_nickname = *assignedNickname;
     return true;
 }

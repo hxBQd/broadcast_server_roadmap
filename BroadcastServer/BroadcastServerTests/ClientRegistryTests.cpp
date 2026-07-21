@@ -1,5 +1,5 @@
 #include "TestRunner.hpp"
-#include "../BroadcastServer/ClientRegistry.hpp"
+#include "Server/ClientRegistry.hpp"
 
 // SOCKET — это просто UINT_PTR, поэтому для тестов бизнес-логики
 // (без реальной сети) достаточно фейковых числовых хэндлов. broadcast()/
