@@ -1,8 +1,16 @@
+#define NOMINMAX // Добавляем сюда!
+
 #include "Client/Client.hpp"
 #include "Network/Protocol.hpp"
+#include "Core/HandshakeProtocol.hpp"
+#include "Network/NetUtils.hpp"
+#include "Core/Config.hpp"
+#include "Core/Logger.hpp"
+#include "Core/PathUtils.hpp"
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <algorithm>
 #include <conio.h>
 #include <ws2tcpip.h>
 
@@ -10,29 +18,27 @@ BroadcastClient::BroadcastClient(const std::string& host, int port)
     : host(host), port(port), client_socket(INVALID_SOCKET), is_connected(false) {}
 
 void BroadcastClient::start() {
-    // WSAStartup/WSACleanup теперь не здесь — см. WinsockGuard в main.cpp
-    // (ответ ‹2›: это устраняет дублирование, которое раньше было и тут,
-    // и в Server::start()).
+    // WSAStartup/WSACleanup — не здесь, см. WinsockGuard в main.cpp.
+
+    // Ответ на "<1>": у клиента теперь тоже есть файловый лог, симметрично
+    // серверу (свой файл, чтобы не перемешивать с server_log.txt при
+    // локальном тестировании, когда оба процесса живут рядом).
+    Logger::Init(paths::resolveNextToExecutable(config::kDefaultClientLogFileName));
+
+    auto reconnectDelay = config::kReconnectDelayInitial;
 
     // Внешний цикл для авто-реконнекта.
     while (true) {
         client_socket = socket(AF_INET, SOCK_STREAM, 0);
         if (client_socket == INVALID_SOCKET) {
-            // <1 Почему это не логируется ??? 
-            // Мне кажется что такое тоже надо логать.
-            // А как бы сделал реальный проф разраб?
-            //Ты прав, просто выкинуть cerr — это уровень пет - проекта.
-            //    Реальный разработчик сделал бы две вещи :
-            //Использовал бы наш класс Logger который пишет в файл,
-            // добавляя таймстемпы и уровни логов(INFO, ERROR, FATAL).
-            //    Вывел бы реальную причину падения.В Windows(Winsock)
-            // для этого нужно вызвать WSAGetLastError(), 
-            // чтобы понять, почему именно сокет 
-            // не создался(например, 
-            // закончились дескрипторы).
+            // Ответ на "<1>": просто std::cerr — действительно уровень
+            // pet-проекта. Через Logger получаем таймстемп + уровень +
+            // реальную причину падения (WSAGetLastError — конкретный код
+            // ошибки Winsock, а не общее "не сработало").
+            Logger::Log("ERROR", "Socket creation failed. WSAGetLastError: " +
+                std::to_string(WSAGetLastError()));
             std::cerr << "\xE2\x9D\x8C Socket creation failed.\n";
             break;
-            // 1>
         }
 
         sockaddr_in server_addr{};
@@ -42,37 +48,70 @@ void BroadcastClient::start() {
 
         std::cout << "\xF0\x9F\x94\x8C Connecting to server at " << host << ":" << port << "...\n";
 
-        if (connect(client_socket, reinterpret_cast<sockaddr*>(&server_addr), sizeof(server_addr)) == SOCKET_ERROR) {
-            std::cout << "\xE2\x9D\x8C Server is unavailable. Please wait until it works...\n";
+        // Ответ на TODO 14: явный таймаут на connect(), чтобы недостижимый
+        // хост не "вешал" консоль на системный TCP-таймаут.
+        bool connected = net::connectWithTimeout(
+            client_socket,
+            reinterpret_cast<sockaddr*>(&server_addr),
+            sizeof(server_addr),
+            config::kConnectTimeout);
+
+        if (!connected) {
+            Logger::Log("WARN", "Connect to " + host + ":" + std::to_string(port) +
+                " failed or timed out. WSAGetLastError: " + std::to_string(WSAGetLastError()));
+            std::cout << "\xE2\x9D\x8C Server is unavailable. Please wait until it works..." 
+                << reconnectDelay.count() << " sec before reconnection attempt\n";
             closesocket(client_socket);
-            // <2 Как думаешь реальный разработчик сделал бы 
-            // какой-нибудь конфиг файл или const.cpp чтобы хранить 
-            // константой время автореконекта ? Я считаю это 
-            // хорошей практикой
-            //Твое чутье тебя не подводит.Разбрасывать 3 по коду — плохая
-            // практика.Если проект небольшой, профи вынесет это в константу
-            // на уровне класса или файла :
-            //constexpr auto RECONNECT_DELAY = std::chrono::seconds(3);
-            //Если это продакшен - сервер, такие вещи 100 % выносятся в
-            // конфигурационный файл(JSON / YAML), чтобы админ мог поменять 
-            // таймаут без перекомпиляции кода.
-            std::this_thread::sleep_for(std::chrono::seconds(5));
-            // 2>
+
+            // Ответ на TODO 9: экспоненциальный backoff вместо фиксированной
+            // паузы — растим задержку, но не бесконечно (кап на kReconnectDelayMax).
+            std::this_thread::sleep_for(reconnectDelay);
+            reconnectDelay = std::min(reconnectDelay * config::kReconnectBackoffMultiplier,
+                config::kReconnectDelayMax);
             continue;
         }
 
+        reconnectDelay = config::kReconnectDelayInitial; // сбрасываем backoff после успеха
+
         std::cout << "\xE2\x9C\x85 Successfully connected to the server!\n";
+
+        std::string requestedNickname;
         if (nickname.empty()) {
-            std::cout << "Enter your nickname: ";
-            std::getline(std::cin, nickname);
-            // <3 Как же ты меня заебал... Не смей убирать авторскую фичу с 
-            // анонимным именем + номер_сокета, это хорошо, потому что если будет
-            // куча того кто хочет присоединиться анонимно, 
-            // они точно присоединяться - дублирования имён не будет
-            if (nickname.empty()) nickname = "Anonymous" + std::to_string(client_socket);
+            std::cout << "Enter your nickname (leave empty for an auto-generated one): ";
+            std::getline(std::cin, requestedNickname);
+        }
+        else {
+            requestedNickname = nickname;
         }
 
-        protocol::sendMsg(client_socket, nickname);
+        // Ответ на TODO 11: больше не придумываем "Anonymous"+свой локальный
+        // SOCKET-хэндл на клиенте (он не unique между разными процессами —
+        // отсюда и была коллизия имён). Шлём как есть (может быть пустой
+        // строкой), финальное имя назначает сервер и присылает в ack.
+        protocol::sendMsg(client_socket, requestedNickname);
+
+        std::string handshakeReply;
+        if (!protocol::recvMsg(client_socket, handshakeReply)) {
+            std::cout << "\xE2\x9D\x8C Server closed connection during handshake.\n";
+            closesocket(client_socket);
+            std::this_thread::sleep_for(reconnectDelay);
+            continue;
+        }
+
+        if (handshakeReply.rfind(handshake::kNicknameTakenError, 0) == 0) {
+            std::cout << "\n\xE2\x9D\x8C " << handshakeReply << "\n";
+            nickname.clear();
+            closesocket(client_socket);
+            continue; // сразу заново спросим ник, без задержки — это не сетевая ошибка
+        }
+
+        std::string ackPrefix = handshake::kNicknameAckPrefix;
+        if (handshakeReply.rfind(ackPrefix, 0) == 0) {
+            nickname = handshakeReply.substr(ackPrefix.size());
+        }
+        else {
+            nickname = requestedNickname; // неожиданный формат ack — fallback
+        }
 
         is_connected = true;
         current_input.clear();
@@ -98,9 +137,7 @@ void BroadcastClient::start() {
         }
 
         std::cout << "\xF0\x9F\x94\x84 Preparing to reconnect...\n";
-        // <2
-        std::this_thread::sleep_for(std::chrono::seconds(5));
-        // 2>
+        std::this_thread::sleep_for(reconnectDelay);
     }
 }
 
@@ -108,17 +145,10 @@ void BroadcastClient::receiveLoop() {
     std::string msg;
     while (is_connected) {
         if (protocol::recvMsg(client_socket, msg)) {
-            if (msg.find("ERROR: Nickname already taken") != std::string::npos) {
-                std::cout << "\n\xE2\x9D\x8C " << msg << "\n";
-                nickname.clear();
-                is_connected = false;
-                break;
-            }
-
             std::lock_guard<std::mutex> lock(input_mutex);
             std::cout << "\r                                                                                \r";
             std::cout << msg << "\n> " << current_input;
-            std::cout.flush(); // принудительно записать на экран
+            std::cout.flush();
         }
         else {
             if (is_connected) {
@@ -132,17 +162,29 @@ void BroadcastClient::receiveLoop() {
 
 void BroadcastClient::inputLoop() {
     while (is_connected) {
-        //Это платформозависимая(Windows) функция 
-        // из <conio.h>.Расшифровывается как "keyboard hit".
-        // Она проверяет, была ли нажата клавиша, не блокируя
-        // при этом программу.Если бы ты использовал обычный
-        // std::cin, твоя программа намертво зависла бы в 
-        // ожидании ввода и не смогла бы выполнять другие
-        // фоновые проверки в цикле.
         if (_kbhit()) {
-            char c = _getch();
+            // Ответ на TODO 15: _getch() возвращает int, но кладём в char —
+            // на MSVC char знаковый, поэтому байты кириллицы (0x80-0xFF в
+            // консольной кодовой странице) превращались в отрицательные
+            // числа и не проходили проверку ">= 32". unsigned char чинит это.
+            int raw = _getch();
+
+            // Стрелки/F-клавиши в conio.h приходят как ДВЕ последовательные
+            // "нажатия": первая — служебный префикс 0x00 или 0xE0, вторая —
+            // код самой клавиши. Раньше это отсеивалось случайно верхней
+            // границей диапазона (126) — но эта же граница резала кириллицу.
+            // Явно съедаем оба байта расширенной клавиши и игнорируем их.
+            if (raw == 0 || raw == 0xE0) {
+                _getch(); // второй байт последовательности — не нужен, просто съедаем
+                continue;
+            }
+
+            unsigned char c = static_cast<unsigned char>(raw);
 
             if (c == '\r') {
+                // просто интересно в каком случае 
+                // пользователь вводит такой символ 
+                // сам. Мне интересно когда вызывается этот код
                 std::cout << std::endl;
                 std::string msg;
                 {
@@ -166,27 +208,21 @@ void BroadcastClient::inputLoop() {
                 std::lock_guard<std::mutex> lock(input_mutex);
                 if (!current_input.empty()) {
                     current_input.pop_back();
-                    // visual hack to destroy symbol in cmd
                     std::cout << "\b \b";
                 }
             }
-            // Это таблица ASCII. 32 — это пробел. 
-            // 126 — это тильда ~.Всё, что между ними
-            // — это печатные символы(буквы, цифры, 
-            // знаки препинания).Эта проверка отсекает 
-            // служебные символы, типа нажатий стрелочек, 
-            // Escape или функциональных клавиш(F1 - F12), 
-            // чтобы они не лезли в строку чата как кракозябры.
-            else if (
-                (c >= 32 && c <= 126) || (c >= 53392 && c <= 53647)
-             ) {
+            // 32-126: печатаемый ASCII (латиница, цифры, пунктуация).
+            // 128-255: печатаемые байты в текущей консольной кодовой
+            // странице (кириллица в CP866/CP1251 и т.п.). 127 (DEL) и
+            // диапазон 1-31 (управляющие символы кроме уже обработанных
+            // \r и \b) осознанно исключены.
+            else if ((c >= 32 && c <= 126) || c >= 128) {
                 std::lock_guard<std::mutex> lock(input_mutex);
-                current_input += c;
-                std::cout << c;
+                current_input += static_cast<char>(c);
+                std::cout << static_cast<char>(c);
             }
         }
         else {
-            // prevent CPU usage too much resources
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
     }
