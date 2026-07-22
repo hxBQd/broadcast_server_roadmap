@@ -2,6 +2,14 @@
 #include "Network/Protocol.hpp"
 #include <algorithm>
 
+ClientRegistry::ClientRegistry()
+    : sender_(protocol::sendMsg),
+    closer_([](SOCKET s) { closesocket(s); }) {}
+
+ClientRegistry::ClientRegistry(SenderFn sender, CloserFn closer)
+    : sender_(std::move(sender)), closer_(std::move(closer)) {}
+
+
 std::optional<std::string> ClientRegistry::tryRegister(SOCKET socket, const std::string& requestedNickname) {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -40,7 +48,8 @@ void ClientRegistry::broadcast(const std::string& message, SOCKET excludeSocket)
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& client : clients_) {
         if (client.socket != excludeSocket) {
-            protocol::sendMsg(client.socket, message);
+            //protocol::sendMsg(client.socket, message);
+            sender_(client.socket, message);
         }
     }
 }
@@ -48,7 +57,8 @@ void ClientRegistry::broadcast(const std::string& message, SOCKET excludeSocket)
 void ClientRegistry::closeAll() {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& client : clients_) {
-        closesocket(client.socket);
+        //closesocket(client.socket);
+        closer_(client.socket);
     }
     clients_.clear();
 }

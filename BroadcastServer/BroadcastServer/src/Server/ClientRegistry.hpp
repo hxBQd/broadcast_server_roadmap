@@ -4,26 +4,36 @@
 #include <mutex>
 #include <atomic>
 #include <optional>
+#include <functional>
 #include <winsock2.h>
 #include "Server/ClientInfo.hpp"
 
 // Потокобезопасное хранилище подключённых клиентов + вся "бизнес-логика"
 // чата: уникальность ников, рассылка, удаление при отключении.
-//
-// Server больше не трогает
-// std::vector<ClientInfo> напрямую — только через этот класс
-// 
 class ClientRegistry {
 public:
+    // "Шов" (seam) для тестируемости: broadcast()/closeAll() реально
+    // трогают Winsock (send/closesocket), а tryRegister()/remove() — нет
+    // (они работают только со std::vector, без единого сетевого вызова).
+    // Поэтому только для первых двух нужна точка подмены — сигнатуры
+    // совпадают с protocol::sendMsg и closesocket соответственно.
+    using SenderFn = std::function<bool(SOCKET, const std::string&)>;
+    using CloserFn = std::function<void(SOCKET)>;
+
+    // Продакшен: реальные Winsock-вызовы (protocol::sendMsg / closesocket).
+    ClientRegistry();
+
+    // Тесты: подменяем I/O на фейковые функции — см. ClientRegistryTests.cpp,
+    // тесты broadcast_*/close_all_* для примера использования.
+    ClientRegistry(SenderFn sender, CloserFn closer);
+
     // Атомарно проверяет уникальность ника и добавляет клиента под одним
     // локом (раздельные "проверить" + "добавить" были бы race condition
     // между двумя одновременно подключающимися клиентами).
     //
     // requestedNickname == "" -> клиент хочет анонимное имя: регистрация
     // ВСЕГДА успешна, имя генерируется здесь по монотонному счётчику
-    // (гарантированно уникально среди активных подключений — в отличие от
-    // локального SOCKET-хэндла клиента, который не unique между процессами,
-    // см. ответ на TODO 11).
+    // (гарантированно уникально среди активных подключений)
     //
     // requestedNickname != "" и уже занят -> возвращает std::nullopt,
     // клиент НЕ добавлен.
@@ -33,7 +43,7 @@ public:
     std::optional<std::string> tryRegister(SOCKET socket, const std::string& requestedNickname);
 
     // Удаляет клиента с указанным сокетом (вызывается из потока
-    // конкретного клиента при его отключении — см. ответ ‹11› из первого раунда).
+    // конкретного клиента при его отключении)
     void remove(SOCKET socket);
 
     // Рассылает сообщение всем клиентам, кроме excludeSocket
@@ -48,4 +58,6 @@ private:
     std::vector<ClientInfo> clients_;
     std::mutex mutex_;
     std::atomic<unsigned long> anonymousCounter_{ 0 };
+    SenderFn sender_;
+    CloserFn closer_;
 };
