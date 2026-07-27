@@ -1,6 +1,7 @@
 #define NOMINMAX // Добавляем сюда!
 
 #include "Client/Client.hpp"
+#include "Client/ClientLogic.hpp"
 #include "Network/Protocol.hpp"
 #include "Core/HandshakeProtocol.hpp"
 #include "Network/NetUtils.hpp"
@@ -59,15 +60,22 @@ void BroadcastClient::start() {
         if (!connected) {
             Logger::Log("WARN", "Connect to " + host + ":" + std::to_string(port) +
                 " failed or timed out. WSAGetLastError: " + std::to_string(WSAGetLastError()));
-            std::cout << "\xE2\x9D\x8C Server is unavailable. Please wait until it works..." 
-                << reconnectDelay.count() << " sec before reconnection attempt\n";
+
+            std::cout << "\xE2\x9D\x8C Server is unavailable. Retrying in "
+                << reconnectDelay.count() << " sec...\n";
+
             closesocket(client_socket);
 
             // Ответ на TODO 9: экспоненциальный backoff вместо фиксированной
             // паузы — растим задержку, но не бесконечно (кап на kReconnectDelayMax).
             std::this_thread::sleep_for(reconnectDelay);
-            reconnectDelay = std::min(reconnectDelay * config::kReconnectBackoffMultiplier,
-                config::kReconnectDelayMax);
+
+            // Ответ на "reconnectDelay = std::min(...)" в старой версии:
+            // арифметика backoff теперь вынесена в client_logic::nextBackoffDelay
+            // (Client/ClientLogic.cpp) и покрыта юнит-тестами напрямую —
+            // см. ClientLogicTests.cpp.
+            reconnectDelay = client_logic::nextBackoffDelay(reconnectDelay);
+
             continue;
         }
 
@@ -98,20 +106,27 @@ void BroadcastClient::start() {
             continue;
         }
 
-        if (handshakeReply.rfind(handshake::kNicknameTakenError, 0) == 0) {
+        // Разбор ответа хэндшейка вынесен в client_logic::parseHandshakeReply —
+        // чистая строковая логика без единого сокета, полностью покрыта
+        // тестами (ClientLogicTests.cpp), в отличие от остального start().
+        auto handshakeResult = client_logic::parseHandshakeReply(handshakeReply, requestedNickname);
+        if (handshakeResult.outcome == client_logic::HandshakeOutcome::NicknameTaken) {
             std::cout << "\n\xE2\x9D\x8C " << handshakeReply << "\n";
             nickname.clear();
             closesocket(client_socket);
             continue; // сразу заново спросим ник, без задержки — это не сетевая ошибка
         }
 
-        std::string ackPrefix = handshake::kNicknameAckPrefix;
-        if (handshakeReply.rfind(ackPrefix, 0) == 0) {
-            nickname = handshakeReply.substr(ackPrefix.size());
-        }
-        else {
-            nickname = requestedNickname; // неожиданный формат ack — fallback
-        }
+
+        nickname = handshakeResult.nickname;
+
+        //std::string ackPrefix = handshake::kNicknameAckPrefix;
+        //if (handshakeReply.rfind(ackPrefix, 0) == 0) {
+        //    nickname = handshakeReply.substr(ackPrefix.size());
+        //}
+        //else {
+        //    nickname = requestedNickname; // неожиданный формат ack — fallback
+        //}
 
         is_connected = true;
         current_input.clear();
@@ -174,17 +189,24 @@ void BroadcastClient::inputLoop() {
             // код самой клавиши. Раньше это отсеивалось случайно верхней
             // границей диапазона (126) — но эта же граница резала кириллицу.
             // Явно съедаем оба байта расширенной клавиши и игнорируем их.
-            if (raw == 0 || raw == 0xE0) {
+            //if (raw == 0 || raw == 0xE0) {
+            if (client_logic::isExtendedKeyPrefix(raw)) {
                 _getch(); // второй байт последовательности — не нужен, просто съедаем
                 continue;
             }
 
             unsigned char c = static_cast<unsigned char>(raw);
 
+            // Ответ на твой вопрос в коде ("когда вызывается этот код"):
+            // _getch() в консоли Windows возвращает Enter как '\r' (0x0D),
+            // а НЕ '\n' (0x0A) — это особенность именно "сырого" консольного
+            // ввода (conio.h), в отличие от буферизованного потокового
+            // ввода (например, std::cin), где Enter обычно приходит как
+            // '\n' после трансляции концов строк. Так что это не редкий
+            // граничный случай — это ОСНОВНОЙ путь: срабатывает буквально
+            // каждый раз, когда пользователь нажимает Enter, чтобы
+            // отправить сообщение.
             if (c == '\r') {
-                // просто интересно в каком случае 
-                // пользователь вводит такой символ 
-                // сам. Мне интересно когда вызывается этот код
                 std::cout << std::endl;
                 std::string msg;
                 {
@@ -216,7 +238,8 @@ void BroadcastClient::inputLoop() {
             // странице (кириллица в CP866/CP1251 и т.п.). 127 (DEL) и
             // диапазон 1-31 (управляющие символы кроме уже обработанных
             // \r и \b) осознанно исключены.
-            else if ((c >= 32 && c <= 126) || c >= 128) {
+            //else if ((c >= 32 && c <= 126) || c >= 128) {
+            else if (client_logic::isAcceptablePrintableChar(c)) {
                 std::lock_guard<std::mutex> lock(input_mutex);
                 current_input += static_cast<char>(c);
                 std::cout << static_cast<char>(c);
