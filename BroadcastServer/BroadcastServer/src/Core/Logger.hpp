@@ -16,6 +16,7 @@ public:
     static void Init(const std::string& filename);
     static void Log(const std::string& level, const std::string& message,
         std::uintptr_t contextId = kNoContext);
+    static void Shutdown();
 
 private:
     static std::mutex log_mutex_;
