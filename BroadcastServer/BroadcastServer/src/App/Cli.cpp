@@ -104,7 +104,7 @@ std::optional<CliOptions> parseArgs(int argc, char* argv[]) {
                 return std::nullopt;
             }
         }
-        else if (arg == "--host") {
+        else if ((arg == "--host") && (options.command == Command::Connect)) {
             if (i + 1 >= argc) {
                 std::cerr << "Error: --host requires a value\n";
                 return std::nullopt;
@@ -126,7 +126,7 @@ std::optional<CliOptions> parseArgs(int argc, char* argv[]) {
     }
 
     // проверка валидности хоста
-    if (!isValidIPv4(options.host)) {
+    if ((options.command == Command::Connect) && (!isValidIPv4(options.host))) {
         std::cerr << "Error: --host value '" << options.host
             << "' is not a valid IPv4 address (expected n.n.n.n, each n in [0,255])\n";
         return std::nullopt;
