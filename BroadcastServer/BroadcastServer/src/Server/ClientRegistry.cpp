@@ -17,7 +17,7 @@ std::optional<std::string> ClientRegistry::tryRegister(SOCKET socket, const std:
 
     if (finalNickname.empty()) {
         // Генерируем гарантированно уникальное имя сами — не полагаемся
-        // на SOCKET-хэндл клиента (см. TODO 11: он не unique между
+        // на SOCKET-хэндл клиента (сокет клиента не unique между
         // разными процессами-клиентами).
         do {
             finalNickname = "Anonymous" + std::to_string(++anonymousCounter_);
@@ -45,12 +45,31 @@ void ClientRegistry::remove(SOCKET socket) {
 }
 
 void ClientRegistry::broadcast(const std::string& message, SOCKET excludeSocket) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& client : clients_) {
-        if (client.socket != excludeSocket) {
-            //protocol::sendMsg(client.socket, message);
-            sender_(client.socket, message);
+    // Баг (был): раньше mutex_ держался ВСЁ время рассылки, включая сам
+    // sender_(...) — то есть блокирующий send() по сети. Один зависший/
+    // медленный клиент (переполненный TCP-буфер, плохое соединение) мог
+    // задержать send() на секунды — и всё это время mutex_ занят, а
+    // значит tryRegister()/remove()/closeAll() из ДРУГИХ потоков (другие
+    // клиенты подключаются/отключаются в это же время) вынуждены ждать
+    // тот же самый лок. Один медленный клиент подвешивал весь сервер.
+    //
+    // Фикс: под локом только СКОПИРОВАТЬ список получателей (это быстрая
+    // операция в памяти, без сети) — и сразу отпустить лок. Сама рассылка
+    // (sender_, то есть потенциально блокирующий send()) выполняется уже
+    // БЕЗ лока, так что она никому больше не мешает.
+    std::vector<SOCKET> recipients;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        recipients.reserve(clients_.size());
+        for (const auto& client : clients_) {
+            if (client.socket != excludeSocket) {
+                recipients.push_back(client.socket);
+            }
         }
+    } // <-- лок отпущен здесь, до начала сетевого I/O
+
+    for (SOCKET socket : recipients) {
+        sender_(socket, message);
     }
 }
 

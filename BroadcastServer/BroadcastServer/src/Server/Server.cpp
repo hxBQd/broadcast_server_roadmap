@@ -29,6 +29,22 @@ BroadcastServer::BroadcastServer(int port)
     g_server.store(this);
 }
 
+void BroadcastServer::onHandlerStarted() {
+    std::lock_guard<std::mutex> lock(handlersMutex_);
+    ++activeHandlers_;
+}
+
+void BroadcastServer::onHandlerFinished() {
+    {
+        std::lock_guard<std::mutex> lock(handlersMutex_);
+        --activeHandlers_;
+    }
+    // notify вне лока — не обязательно, но так предпочтительнее (поток,
+    // который проснётся в wait(), сразу сможет забрать лок, а не будет
+    // тут же спотыкаться об него ещё раз).
+    handlersCv_.notify_all();
+}
+
 BroadcastServer::~BroadcastServer() {
     stop();
     g_server.store(nullptr);
@@ -85,6 +101,13 @@ void BroadcastServer::start() {
 
         Logger::Log("CONNECT", "New socket connected. Waiting for handshake...",
             static_cast<std::uintptr_t>(client_socket));
+
+        // Считаем поток "начатым" ДО .detach(), а не изнутри самого потока —
+        // иначе stop() мог бы успеть проверить activeHandlers_ == 0 и начать
+        // разрушать registry_ ДО того, как только что созданный поток вообще
+        // успеет исполнить свою первую строчку и сам себя посчитать.
+        onHandlerStarted();
+
         std::thread(&BroadcastServer::handleClient, this, client_socket).detach();
     }
 
@@ -104,20 +127,50 @@ void BroadcastServer::stop() {
     // выполнится ровно один раз, даже если stop() дёрнут из двух разных
     // потоков одновременно (что здесь буквально и происходит: главный
     // поток через деструктор, и отдельный OS-поток через Ctrl-обработчик).
+
+
+    // Важно: сами шаги остановки (закрыть сокеты, разослать closeAll,
+    // написать в лог "shut down gracefully") должны выполниться РОВНО
+    // ОДИН раз — за это отвечает compare_exchange_strong, как и раньше.
+    //
+    // Но ОЖИДАНИЕ завершения detached-потоков handleClient() (см. ниже)
+    // обязано выполняться при КАЖДОМ вызове stop(), а не только у того,
+    // кто выиграл compare_exchange. Иначе получился бы ровно тот же баг
+    // use-after-free, только на шаг позже: stop() чаще всего дёргают из
+    // ДВУХ разных мест почти одновременно — из ConsoleCtrlHandler (Ctrl+C,
+    // отдельный OS-поток) и из ~BroadcastServer() (главный поток, сразу
+    // после того как start() вернул управление в main()). Если бы второй
+    // вызов (из деструктора) выходил сразу через return, не дожидаясь
+    // завершения хендлеров, — главный поток мог бы начать разрушать
+    // registry_ ДО того, как первый вызов (в чужом OS-потоке) вообще
+    // успел бы до этого места достояться. Поэтому ожидание вынесено НИЖЕ
+    // compare_exchange и выполняется безусловно для любого вызова.
     bool expected = false;
-    if (!stopping_.compare_exchange_strong(expected, true)) {
-        return; // уже останавливается/остановлен — второй вызов не делает ничего
+    if (stopping_.compare_exchange_strong(expected, true)) {
+        is_running_ = false;
+        if (server_socket_ != INVALID_SOCKET) {
+            closesocket(server_socket_);
+            server_socket_ = INVALID_SOCKET;
+        }
+
+        registry_.closeAll();
+
+        Logger::Log("INFO", "\xF0\x9F\x91\x8B Server shut down gracefully.");
     }
 
-    is_running_ = false;
-    if (server_socket_ != INVALID_SOCKET) {
-        closesocket(server_socket_);
-        server_socket_ = INVALID_SOCKET;
-    }
-
-    registry_.closeAll();
-
-    Logger::Log("INFO", "\xF0\x9F\x91\x8B Server shut down gracefully.");
+    // Баг (use-after-free): раньше stop() возвращал управление сразу после
+    // closeAll(), не дожидаясь, пока detached-потоки handleClient() реально
+    // доработают до конца. closeAll() лишь рвёт им сокеты — это заставляет
+    // их recv()/send() вернуть ошибку "почти сразу", но НЕ гарантирует,
+    // что поток к этому моменту уже физически исполнился до конца функции.
+    // Раз stop() — это то, после чего в main.cpp объект server сносится
+    // (~BroadcastServer уничтожает registry_), мы обязаны быть уверены,
+    // что ни один поток больше не трогает registry_/this, прежде чем
+    // отсюда выйти. Ждём, пока activeHandlers_ не станет 0. Выполняется
+    // безусловно (см. пояснение выше) — если хендлеров уже нет, ждать
+    // не придётся, wait() сразу пройдёт проверку предиката и вернётся.
+    std::unique_lock<std::mutex> lock(handlersMutex_);
+    handlersCv_.wait(lock, [this] { return activeHandlers_ == 0; });
 }
 
 bool BroadcastServer::performHandshake(SOCKET client_socket, std::string& out_nickname) {
@@ -128,7 +181,7 @@ bool BroadcastServer::performHandshake(SOCKET client_socket, std::string& out_ni
         return false;
     }
 
-    // Ответ на TODO 11: имя (в т.ч. анонимное) теперь генерирует сервер —
+    // имя (в т.ч. анонимное) теперь генерирует сервер —
     // requestedNickname может быть пустой строкой, это ожидаемо и валидно.
     auto assignedNickname = registry_.tryRegister(client_socket, requestedNickname);
     if (!assignedNickname) {
@@ -178,6 +231,19 @@ void BroadcastServer::messageLoop(SOCKET client_socket, const std::string& nickn
 }
 
 void BroadcastServer::handleClient(SOCKET client_socket) {
+
+    // RAII-страховка: onHandlerFinished() обязан вызваться на ЛЮБОМ выходе
+    // из этой функции (ранний return при неудачном хэндшейке, обычный
+    // конец функции, или даже если что-то бросит исключение) — иначе
+    // счётчик activeHandlers_ никогда не дойдёт до 0, и stop() зависнет
+    // навсегда в ожидании потока, который на самом деле уже закончился.
+
+    struct HandlerGuard {
+        BroadcastServer* self;
+        ~HandlerGuard() { self->onHandlerFinished(); }
+    } guard{ this };
+
+
     std::string nickname;
 
     if (!performHandshake(client_socket, nickname)) {
