@@ -12,19 +12,56 @@
 #include <thread>
 #include <chrono>
 #include <algorithm>
-#include <conio.h>
+#include <windows.h>   // добавить к остальным include (conio.h можно убрать, больше не нужен)
 #include <ws2tcpip.h>
+#include <cstdlib>
+
+namespace {
+    // Один Unicode-символ (UTF-16 code unit) -> его UTF-8 представление.
+    // Не зависит от кодовой страницы консоли вообще — WideCharToMultiByte
+    // с CP_UTF8 всегда даёт один и тот же корректный результат для любого
+    // символа, независимо от региональных настроек Windows на этой машине.
+    std::string utf16CharToUtf8(wchar_t wc) {
+        if (wc == 0) return {};
+        char buf[4] = {};
+        int len = WideCharToMultiByte(CP_UTF8, 0, &wc, 1, buf, sizeof(buf), nullptr, nullptr);
+        return (len > 0) ? std::string(buf, len) : std::string();
+    }
+
+    // Тот же паттерн, что и в Server.cpp: глобальный указатель на "текущий"
+    // объект + свободная функция-колбэк, потому что SetConsoleCtrlHandler
+    // принимает только обычный указатель на функцию, не метод класса.
+    std::atomic<BroadcastClient*> g_client{ nullptr };
+
+    BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
+        if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
+            if (BroadcastClient* client = g_client.load()) {
+                client->handleAbort();
+            }
+            return TRUE;
+        }
+        return FALSE;
+    }
+}
 
 BroadcastClient::BroadcastClient(const std::string& host, int port)
-    : host(host), port(port), client_socket(INVALID_SOCKET), is_connected(false) {}
+    : host(host), port(port), client_socket(INVALID_SOCKET), is_connected(false) {
+    g_client.store(this);
+}
+
+BroadcastClient::~BroadcastClient() {
+    g_client.store(nullptr);
+}
 
 void BroadcastClient::start() {
     // WSAStartup/WSACleanup — не здесь, см. WinsockGuard в main.cpp.
 
-    // Ответ на "<1>": у клиента теперь тоже есть файловый лог, симметрично
+    // у клиента теперь тоже есть файловый лог, симметрично
     // серверу (свой файл, чтобы не перемешивать с server_log.txt при
     // локальном тестировании, когда оба процесса живут рядом).
     Logger::Init(paths::resolveNextToExecutable(config::kDefaultClientLogFileName));
+
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
     auto reconnectDelay = config::kReconnectDelayInitial;
 
@@ -32,12 +69,12 @@ void BroadcastClient::start() {
     while (true) {
         client_socket = socket(AF_INET, SOCK_STREAM, 0);
         if (client_socket == INVALID_SOCKET) {
-            // Ответ на "<1>": просто std::cerr — действительно уровень
+            // просто std::cerr — действительно уровень
             // pet-проекта. Через Logger получаем таймстемп + уровень +
             // реальную причину падения (WSAGetLastError — конкретный код
             // ошибки Winsock, а не общее "не сработало").
             Logger::Log("ERROR", "Socket creation failed. WSAGetLastError: " +
-                std::to_string(WSAGetLastError()));
+                std::to_string(WSAGetLastError()), static_cast<std::uintptr_t>(client_socket));
             std::cerr << "\xE2\x9D\x8C Socket creation failed.\n";
             break;
         }
@@ -49,25 +86,26 @@ void BroadcastClient::start() {
 
         std::cout << "\xF0\x9F\x94\x8C Connecting to server at " << host << ":" << port << "...\n";
 
-        // Ответ на TODO 14: явный таймаут на connect(), чтобы недостижимый
+        // явный таймаут на connect(), чтобы недостижимый
         // хост не "вешал" консоль на системный TCP-таймаут.
         bool connected = net::connectWithTimeout(
             client_socket,
             reinterpret_cast<sockaddr*>(&server_addr),
             sizeof(server_addr),
-            config::kConnectTimeout);
+            config::kConnectTimeout
+        );
 
         if (!connected) {
             Logger::Log("WARN", "Connect to " + host + ":" + std::to_string(port) +
-                " failed or timed out. WSAGetLastError: " + std::to_string(WSAGetLastError()));
+                " failed or timed out. WSAGetLastError: " + std::to_string(WSAGetLastError()), static_cast<std::uintptr_t>(client_socket));
 
             std::cout << "\xE2\x9D\x8C Server is unavailable. Retrying in "
                 << reconnectDelay.count() << " sec...\n";
 
             closesocket(client_socket);
 
-            // Ответ на TODO 9: экспоненциальный backoff вместо фиксированной
-            // паузы — растим задержку, но не бесконечно (кап на kReconnectDelayMax).
+            // экспоненциальный backoff вместо фиксированной
+            // паузы — растим задержку, но не бесконечно (до kReconnectDelayMax).
             std::this_thread::sleep_for(reconnectDelay);
 
             // Ответ на "reconnectDelay = std::min(...)" в старой версии:
@@ -80,6 +118,9 @@ void BroadcastClient::start() {
         }
 
         reconnectDelay = config::kReconnectDelayInitial; // сбрасываем backoff после успеха
+
+        Logger::Log("INFO", "Connected to " + host + ":" + std::to_string(port),
+            static_cast<std::uintptr_t>(client_socket));
 
         std::cout << "\xE2\x9C\x85 Successfully connected to the server!\n";
 
@@ -100,6 +141,8 @@ void BroadcastClient::start() {
 
         std::string handshakeReply;
         if (!protocol::recvMsg(client_socket, handshakeReply)) {
+            Logger::Log("DISCONNECT", "Server closed connection during handshake.",
+                static_cast<std::uintptr_t>(client_socket));
             std::cout << "\xE2\x9D\x8C Server closed connection during handshake.\n";
             closesocket(client_socket);
             std::this_thread::sleep_for(reconnectDelay);
@@ -111,6 +154,8 @@ void BroadcastClient::start() {
         // тестами (ClientLogicTests.cpp), в отличие от остального start().
         auto handshakeResult = client_logic::parseHandshakeReply(handshakeReply, requestedNickname);
         if (handshakeResult.outcome == client_logic::HandshakeOutcome::NicknameTaken) {
+            Logger::Log("WARN", "Nickname '" + requestedNickname + "' rejected: " + handshakeReply,
+                static_cast<std::uintptr_t>(client_socket));
             std::cout << "\n\xE2\x9D\x8C " << handshakeReply << "\n";
             nickname.clear();
             closesocket(client_socket);
@@ -119,14 +164,8 @@ void BroadcastClient::start() {
 
 
         nickname = handshakeResult.nickname;
-
-        //std::string ackPrefix = handshake::kNicknameAckPrefix;
-        //if (handshakeReply.rfind(ackPrefix, 0) == 0) {
-        //    nickname = handshakeReply.substr(ackPrefix.size());
-        //}
-        //else {
-        //    nickname = requestedNickname; // неожиданный формат ack — fallback
-        //}
+        Logger::Log("INFO", "Handshake successful. Nickname assigned: " + nickname,
+            static_cast<std::uintptr_t>(client_socket));
 
         is_connected = true;
         current_input.clear();
@@ -148,12 +187,31 @@ void BroadcastClient::start() {
         }
 
         if (current_input == "quit") {
+            Logger::Log("INFO", "User quit. " + nickname + " disconnected.",
+                static_cast<std::uintptr_t>(client_socket));
             break; // Если юзер сам вышел, рубим цикл навсегда
         }
 
         std::cout << "\xF0\x9F\x94\x84 Preparing to reconnect...\n";
         std::this_thread::sleep_for(reconnectDelay);
     }
+}
+
+void BroadcastClient::handleAbort() {
+    // Ctrl+C прилетает в отдельном системном потоке-обработчике, а не в
+    // потоках inputLoop()/receiveLoop() — те в этот момент почти наверняка
+    // заблокированы в системных вызовах (recv()/ReadConsoleInput()/
+    // sleep_for() в цикле реконнекта) и физически не могут сами быстро
+    // отреагировать на флаг остановки. Аккуратный join() этих потоков —
+    // отдельная большая задача (нужно будить их через closesocket()/
+    // CancelSynchronousIo и т.п.), поэтому здесь — как и для CTRL_CLOSE_EVENT,
+    // где Windows и так даёт процессу секунды на завершение, — фиксируем факт
+    // аварийного выхода в лог и сразу завершаем процесс.
+    Logger::Log("INFO", "User abort connection. " +
+        (nickname.empty() ? std::string("<unregistered>") : nickname) + " disconnected.",
+        static_cast<std::uintptr_t>(client_socket));
+    Logger::Shutdown(); // гарантированно сбросить и закрыть файл лога перед выходом
+    std::exit(0);
 }
 
 void BroadcastClient::receiveLoop() {
@@ -167,6 +225,8 @@ void BroadcastClient::receiveLoop() {
         }
         else {
             if (is_connected) {
+                Logger::Log("DISCONNECT", "Server closed connection.",
+                    static_cast<std::uintptr_t>(client_socket));
                 std::cout << "\n\xE2\x9D\x8C Server closed connection.\n";
                 is_connected = false;
             }
@@ -176,77 +236,84 @@ void BroadcastClient::receiveLoop() {
 }
 
 void BroadcastClient::inputLoop() {
-    while (is_connected) {
-        if (_kbhit()) {
-            // Ответ на TODO 15: _getch() возвращает int, но кладём в char —
-            // на MSVC char знаковый, поэтому байты кириллицы (0x80-0xFF в
-            // консольной кодовой странице) превращались в отрицательные
-            // числа и не проходили проверку ">= 32". unsigned char чинит это.
-            int raw = _getch();
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
 
-            // Стрелки/F-клавиши в conio.h приходят как ДВЕ последовательные
-            // "нажатия": первая — служебный префикс 0x00 или 0xE0, вторая —
-            // код самой клавиши. Раньше это отсеивалось случайно верхней
-            // границей диапазона (126) — но эта же граница резала кириллицу.
-            // Явно съедаем оба байта расширенной клавиши и игнорируем их.
-            //if (raw == 0 || raw == 0xE0) {
-            if (client_logic::isExtendedKeyPrefix(raw)) {
-                _getch(); // второй байт последовательности — не нужен, просто съедаем
-                continue;
+    while (is_connected) {
+        DWORD eventsAvailable = 0;
+        // Аналог _kbhit(), но для событий консоли, а не только клавиш.
+        if (!GetNumberOfConsoleInputEvents(hIn, &eventsAvailable) || eventsAvailable == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+
+        INPUT_RECORD record;
+        DWORD read = 0;
+        if (!ReadConsoleInputW(hIn, &record, 1, &read) || read == 0) {
+            continue;
+        }
+
+        // Интересуют только реальные нажатия (не отпускания клавиш и не
+        // события мыши/ресайза окна, которые тоже приходят через эту очередь).
+        if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) {
+            continue;
+        }
+
+        const WORD vk = record.Event.KeyEvent.wVirtualKeyCode;
+        const wchar_t wc = record.Event.KeyEvent.uChar.UnicodeChar;
+
+        if (vk == VK_RETURN) {
+            std::string msg;
+            {
+                // std::endl и захват/очистка current_input теперь в ОДНОМ локе —
+                // так же, как это делает receiveLoop() при перерисовке строки.
+                // Раньше std::cout << std::endl уходил на экран ДО лока и мог
+                // перемешаться с параллельной перерисовкой из receiveLoop(),
+                // из-за чего сообщение визуально "пропадало", хотя реально
+                // уходило на сервер (current_input захватывался корректно).
+                std::lock_guard<std::mutex> lock(input_mutex);
+                std::cout << std::endl;
+                msg = current_input;
+                current_input.clear();
             }
 
-            unsigned char c = static_cast<unsigned char>(raw);
+            if (msg == "quit") {
+                is_connected = false;
+                current_input = "quit";
+                break;
+            }
+            if (!msg.empty()) {
+                protocol::sendMsg(client_socket, msg);
+            }
 
-            // Ответ на твой вопрос в коде ("когда вызывается этот код"):
-            // _getch() в консоли Windows возвращает Enter как '\r' (0x0D),
-            // а НЕ '\n' (0x0A) — это особенность именно "сырого" консольного
-            // ввода (conio.h), в отличие от буферизованного потокового
-            // ввода (например, std::cin), где Enter обычно приходит как
-            // '\n' после трансляции концов строк. Так что это не редкий
-            // граничный случай — это ОСНОВНОЙ путь: срабатывает буквально
-            // каждый раз, когда пользователь нажимает Enter, чтобы
-            // отправить сообщение.
-            if (c == '\r') {
-                std::cout << std::endl;
-                std::string msg;
-                {
-                    std::lock_guard<std::mutex> lock(input_mutex);
-                    msg = current_input;
-                    current_input.clear();
-                }
-
-                if (msg == "quit") {
-                    is_connected = false;
-                    current_input = "quit";
-                    break;
-                }
-
-                if (!msg.empty()) {
-                    protocol::sendMsg(client_socket, msg);
-                }
+            {
+                std::lock_guard<std::mutex> lock(input_mutex);
                 std::cout << "> ";
             }
-            else if (c == '\b') {
-                std::lock_guard<std::mutex> lock(input_mutex);
-                if (!current_input.empty()) {
-                    current_input.pop_back();
-                    std::cout << "\b \b";
+        }
+        else if (vk == VK_BACK) {
+            std::lock_guard<std::mutex> lock(input_mutex);
+            if (!current_input.empty()) {
+                // Стираем последний СИМВОЛ UTF-8, а не последний байт —
+                // иначе backspace на кириллице будет откусывать половину
+                // буквы и портить дальнейшую строку.
+                size_t cut = current_input.size() - 1;
+                while (cut > 0 && (static_cast<unsigned char>(current_input[cut]) & 0xC0) == 0x80) {
+                    --cut;
                 }
-            }
-            // 32-126: печатаемый ASCII (латиница, цифры, пунктуация).
-            // 128-255: печатаемые байты в текущей консольной кодовой
-            // странице (кириллица в CP866/CP1251 и т.п.). 127 (DEL) и
-            // диапазон 1-31 (управляющие символы кроме уже обработанных
-            // \r и \b) осознанно исключены.
-            //else if ((c >= 32 && c <= 126) || c >= 128) {
-            else if (client_logic::isAcceptablePrintableChar(c)) {
-                std::lock_guard<std::mutex> lock(input_mutex);
-                current_input += static_cast<char>(c);
-                std::cout << static_cast<char>(c);
+                current_input.erase(cut);
+                std::cout << "\b \b";
             }
         }
-        else {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        else if (wc != 0 && wc >= 32 && wc != 127) {
+            // Настоящий Unicode-символ от ОС — любой язык, без всякой
+            // зависимости от кодовой страницы. Стрелки/F-клавиши/Shift и
+            // т.п. сюда не попадают вообще, потому что у них wc == 0 —
+            // никакого угадывания по префиксным байтам больше нет.
+            std::string utf8Fragment = utf16CharToUtf8(wc);
+            std::lock_guard<std::mutex> lock(input_mutex);
+            current_input += utf8Fragment;
+            std::cout << utf8Fragment;
         }
+        // Иначе (стрелки/F-клавиши/модификаторы без символа) — молча игнорируем.
     }
 }
