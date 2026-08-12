@@ -111,7 +111,7 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>D:\shared\backend\broadcast_server_cli\broadcast_server_roadmap\BroadcastServer\BroadcastServer\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>D:\shared\backend\broadcast_server_cli\broadcast_server_roadmap\BroadcastServer\BroadcastServer\src;D:\shared\backend\broadcast_server_cli\broadcast_server_roadmap\BroadcastServer\BroadcastServerTests\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -140,15 +140,27 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClInclude Include="..\BroadcastServer\src\Network\Protocol.hpp" />
-    <ClInclude Include="..\BroadcastServer\src\Server\ClientInfo.hpp" />
-    <ClInclude Include="..\BroadcastServer\src\Server\ClientRegistry.hpp" />
-    <ClInclude Include="TestRunner.hpp" />
-  </ItemGroup>
-  <ItemGroup>
+    <ClCompile Include="..\BroadcastServer\src\App\Cli.cpp" />
+    <ClCompile Include="..\BroadcastServer\src\Client\ClientLogic.cpp" />
+    <ClCompile Include="..\BroadcastServer\src\Core\Logger.cpp" />
+    <ClCompile Include="..\BroadcastServer\src\Core\PathUtils.cpp" />
+    <ClCompile Include="..\BroadcastServer\src\Network\NetUtils.cpp" />
     <ClCompile Include="..\BroadcastServer\src\Network\Protocol.cpp" />
     <ClCompile Include="..\BroadcastServer\src\Server\ClientRegistry.cpp" />
-    <ClCompile Include="ClientRegistryTests.cpp" />
+    <ClCompile Include="..\BroadcastServer\src\Server\Server.cpp" />
+    <ClCompile Include="src\AllTests.cpp" />
+    <ClCompile Include="src\App\CliTests.cpp" />
+    <ClCompile Include="src\Server\ClientRegistryTests.cpp" />
+    <ClCompile Include="src\Core\HandshakeConfigTests.cpp" />
+    <ClCompile Include="src\Core\LoggerTests.cpp" />
+    <ClCompile Include="src\Network\NetUtilsTests.cpp" />
+    <ClCompile Include="src\Core\PathUtilsTests.cpp" />
+    <ClCompile Include="src\Network\ProtocolTests.cpp" />
+    <ClCompile Include="src\Server\ServerIntegrationTests.cpp" />
+    <ClCompile Include="src\Client\ClientLogicTests.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\TestRunner.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

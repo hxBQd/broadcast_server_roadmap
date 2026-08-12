@@ -17,7 +17,7 @@ namespace paths {
         while (true) {
             len = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
             if (len == 0) {
-                return "."; // не удалось узнать путь — fallback на CWD, как было раньше
+                return ".\\"; // не удалось узнать путь — fallback на CWD, как было раньше
             }
             if (len < buffer.size()) {
                 break;
@@ -27,7 +27,7 @@ namespace paths {
 
         std::wstring wpath(buffer.data(), len);
         size_t slashPos = wpath.find_last_of(L"\\/");
-        std::wstring wdir = (slashPos == std::wstring::npos) ? L"." : wpath.substr(0, slashPos + 1);
+        std::wstring wdir = (slashPos == std::wstring::npos) ? L".\\" : wpath.substr(0, slashPos + 1);
 
         // Простое (без учёта суррогатных пар не-BMP символов, здесь не нужны)
         // преобразование в UTF-8 для использования в std::string/std::ofstream.

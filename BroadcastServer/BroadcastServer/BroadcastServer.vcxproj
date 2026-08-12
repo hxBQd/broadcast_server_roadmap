@@ -146,6 +146,7 @@
   <ItemGroup>
     <ClInclude Include="src\App\Cli.hpp" />
     <ClInclude Include="src\Client\Client.hpp" />
+    <ClInclude Include="src\Client\ClientLogic.hpp" />
     <ClInclude Include="src\Core\Config.hpp" />
     <ClInclude Include="src\Core\HandshakeProtocol.hpp" />
     <ClInclude Include="src\Core\Logger.hpp" />
@@ -161,6 +162,7 @@
     <ClCompile Include="src\App\Cli.cpp" />
     <ClCompile Include="src\App\main.cpp" />
     <ClCompile Include="src\Client\Client.cpp" />
+    <ClCompile Include="src\Client\ClientLogic.cpp" />
     <ClCompile Include="src\Core\Logger.cpp" />
     <ClCompile Include="src\Core\PathUtils.cpp" />
     <ClCompile Include="src\Network\NetUtils.cpp" />
