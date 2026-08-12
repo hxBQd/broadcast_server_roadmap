@@ -28,7 +28,19 @@ namespace protocol {
             int result = recv(sock, &c, 1, 0);
             if (result <= 0) return false;
             if (c == '\n') break;
-            if (c != '\r') out_msg += c;
+            if (c != '\r') {
+                // Баг (был): не было верхней границы на длину сообщения —
+                // клиент, не отправляя '\n', мог заставить out_msg расти
+                // бесконечно (DoS по памяти, см. kMaxMessageLength в
+                // Protocol.hpp). Как только буфер уже достиг лимита, а
+                // следующий байт всё ещё не '\n' — считаем это протокольной
+                // ошибкой и обрываем чтение, как будто клиент отключился
+                // (тот же контракт false, что и на разрыве соединения).
+                if (out_msg.size() >= kMaxMessageLength) {
+                    return false;
+                }
+                out_msg += c;
+            }
         }
         return true;
     }
