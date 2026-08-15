@@ -138,6 +138,10 @@ void BroadcastClient::start() {
         // отсюда и была коллизия имён). Шлём как есть (может быть пустой
         // строкой), финальное имя назначает сервер и присылает в ack.
         protocol::sendMsg(client_socket, requestedNickname);
+        // тут может уже получать сообщения из-за tryRegister
+
+        // std::cout << "Sleep for 15 seconds...\n";
+        // std::this_thread::sleep_for(std::chrono::seconds(15));
 
         std::string handshakeReply;
         if (!protocol::recvMsg(client_socket, handshakeReply)) {
@@ -173,7 +177,7 @@ void BroadcastClient::start() {
         std::cout << "Type your messages below (or type 'quit' to exit):\n";
         std::cout << "--------------------------------------------------\n> ";
 
-        // this thread starts automatically after 
+        // this thread starts automatically after
         // this line of code executes
         std::thread receiver(&BroadcastClient::receiveLoop, this);
 

@@ -176,6 +176,13 @@ TEST_CASE(broadcast_sends_to_all_except_excluded_socket) {
     registry.tryRegister(static_cast<SOCKET>(2), "petya"); // будет исключён
     registry.tryRegister(static_cast<SOCKET>(3), "kolya");
 
+
+    // broadcast() теперь шлёт только тем, кто прошёл markReady() —
+    // так же, как это делает Server::performHandshake() в проде.
+    registry.markReady(static_cast<SOCKET>(1));
+    registry.markReady(static_cast<SOCKET>(2));
+    registry.markReady(static_cast<SOCKET>(3));
+
     registry.broadcast("hello", static_cast<SOCKET>(2));
 
     CHECK(sentTo.size() == 2);
@@ -201,9 +208,30 @@ TEST_CASE(broadcast_with_invalid_exclude_socket_sends_to_everyone) {
     registry.tryRegister(static_cast<SOCKET>(1), "vasya");
     registry.tryRegister(static_cast<SOCKET>(2), "petya");
 
+
+    registry.markReady(static_cast<SOCKET>(1));
+    registry.markReady(static_cast<SOCKET>(2));
+
     registry.broadcast("hello", INVALID_SOCKET);
 
     CHECK(sentTo.size() == 2);
+}
+
+
+TEST_CASE(broadcast_skips_clients_not_yet_marked_ready) {
+    // Регрессионный тест на сам фикс: клиент, который в списке (прошёл
+    // tryRegister — ник зарезервирован), но ещё не получил ack хэндшейка
+    // (markReady() не вызывался), НЕ должен получать broadcast().
+    std::vector<SOCKET> sentTo;
+    ClientRegistry registry(
+        [&sentTo](SOCKET s, const std::string&) { sentTo.push_back(s); return true; },
+        [](SOCKET) {});
+    registry.tryRegister(static_cast<SOCKET>(1), "vasya");
+    registry.markReady(static_cast<SOCKET>(1));
+    registry.tryRegister(static_cast<SOCKET>(2), "petya"); // хэндшейк ещё не завершён
+    registry.broadcast("hello", INVALID_SOCKET);
+    CHECK(sentTo.size() == 1);
+    CHECK(sentTo[0] == static_cast<SOCKET>(1));
 }
 
 TEST_CASE(broadcast_on_empty_registry_calls_sender_zero_times) {

@@ -195,6 +195,11 @@ bool BroadcastServer::performHandshake(SOCKET client_socket, std::string& out_ni
     // была пустой и сервер сам придумал "AnonymousN".
     protocol::sendMsg(client_socket, 
         std::string(handshake::kNicknameAckPrefix) + *assignedNickname);
+
+    // Только теперь клиент начинает получать broadcast()-сообщения — см.
+    // комментарий к markReady() в ClientRegist\ry.hpp про гонку до этого фикса.
+    registry_.markReady(client_socket);
+
     out_nickname = *assignedNickname;
     return true;
 }

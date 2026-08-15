@@ -6,4 +6,5 @@
 struct ClientInfo {
     SOCKET socket;
     std::string nickname;
+    bool ready = false; // true только после того, как клиенту реально отправлен ack хэндшейка
 };

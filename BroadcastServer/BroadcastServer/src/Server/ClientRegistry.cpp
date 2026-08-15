@@ -44,6 +44,17 @@ void ClientRegistry::remove(SOCKET socket) {
         clients_.end());
 }
 
+
+void ClientRegistry::markReady(SOCKET socket) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& client : clients_) {
+        if (client.socket == socket) {
+            client.ready = true;
+            break;
+        }
+    }
+}
+
 void ClientRegistry::broadcast(const std::string& message, SOCKET excludeSocket) {
     // Баг (был): раньше mutex_ держался ВСЁ время рассылки, включая сам
     // sender_(...) — то есть блокирующий send() по сети. Один зависший/
@@ -62,7 +73,10 @@ void ClientRegistry::broadcast(const std::string& message, SOCKET excludeSocket)
         std::lock_guard<std::mutex> lock(mutex_);
         recipients.reserve(clients_.size());
         for (const auto& client : clients_) {
-            if (client.socket != excludeSocket) {
+            // Не шлём тем, кто ещё не получил ack хэндшейка — иначе байты
+            // осядут в их TCP-буфере и разом "выстрелят" мусором, как
+            // только клиент запустит receiveLoop().
+            if (client.socket != excludeSocket && client.ready) {
                 recipients.push_back(client.socket);
             }
         }
