@@ -111,6 +111,7 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>D:\shared\backend\broadcast_server_cli\broadcast_server_roadmap\BroadcastServer\BroadcastServer\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -139,7 +140,35 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="main.cpp" />
+    <None Include="..\..\..\TODO.cpp" />
+    <None Include="..\..\..\TODO.old.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\App\Cli.hpp" />
+    <ClInclude Include="src\Client\Client.hpp" />
+    <ClInclude Include="src\Client\ClientLogic.hpp" />
+    <ClInclude Include="src\Core\Config.hpp" />
+    <ClInclude Include="src\Core\HandshakeProtocol.hpp" />
+    <ClInclude Include="src\Core\Logger.hpp" />
+    <ClInclude Include="src\Core\PathUtils.hpp" />
+    <ClInclude Include="src\Network\NetUtils.hpp" />
+    <ClInclude Include="src\Network\Protocol.hpp" />
+    <ClInclude Include="src\Network\Winsockguard.hpp" />
+    <ClInclude Include="src\Server\ClientInfo.hpp" />
+    <ClInclude Include="src\Server\ClientRegistry.hpp" />
+    <ClInclude Include="src\Server\Server.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\App\Cli.cpp" />
+    <ClCompile Include="src\App\main.cpp" />
+    <ClCompile Include="src\Client\Client.cpp" />
+    <ClCompile Include="src\Client\ClientLogic.cpp" />
+    <ClCompile Include="src\Core\Logger.cpp" />
+    <ClCompile Include="src\Core\PathUtils.cpp" />
+    <ClCompile Include="src\Network\NetUtils.cpp" />
+    <ClCompile Include="src\Network\Protocol.cpp" />
+    <ClCompile Include="src\Server\ClientRegistry.cpp" />
+    <ClCompile Include="src\Server\Server.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

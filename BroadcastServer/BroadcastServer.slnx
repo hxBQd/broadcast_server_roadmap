@@ -4,4 +4,5 @@
     <Platform Name="x86" />
   </Configurations>
   <Project Path="BroadcastServer/BroadcastServer.vcxproj" Id="9bdff899-26e6-47b5-b60d-7dac795c782e" />
+  <Project Path="BroadcastServerTests/BroadcastServerTests.vcxproj" Id="6af17297-630d-4e05-8bf3-4d12364f050c" />
 </Solution>

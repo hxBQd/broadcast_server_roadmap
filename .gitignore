@@ -72,3 +72,4 @@ Testing/
 *.vcxproj.user
 
 x64/
+server_log.txt

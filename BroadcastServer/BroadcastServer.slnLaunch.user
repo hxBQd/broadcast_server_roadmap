@@ -1,0 +1,21 @@
+[
+  {
+    "Name": "New Profile",
+    "Projects": [
+      {
+        "Path": "BroadcastServer\\BroadcastServer.vcxproj",
+        "Action": "StartWithoutDebugging",
+        "DebugTarget": "Local Windows Debugger"
+      },
+      {
+        "Path": "BroadcastServerTests\\BroadcastServerTests.vcxproj",
+        "Action": "StartWithoutDebugging",
+        "DebugTarget": "Local Windows Debugger"
+      }
+    ]
+  },
+  {
+    "Name": "New Profile (1)",
+    "Projects": []
+  }
+]
